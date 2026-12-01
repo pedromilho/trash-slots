@@ -11,7 +11,7 @@ Trash Slots adds five dedicated slots to Hytale's standard player inventory. It 
 
 ## Install
 
-Place `TrashSlots.jar` in your Hytale `UserData/Mods` folder and enable **TrashSlots** for your world. [Download `TrashSlots.jar`](https://github.com/pedromilho/trash-slots/releases).
+Place the versioned JAR (`TrashSlots-<version>.jar`) in your Hytale `UserData/Mods` folder and enable **TrashSlots** for your world. When updating, replace the previous mod JAR. [Download from GitHub Releases](https://github.com/pedromilho/trash-slots/releases).
 
 ## Build from source
 
