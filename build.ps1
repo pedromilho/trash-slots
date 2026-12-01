@@ -9,8 +9,6 @@ $staging = Join-Path ([IO.Path]::GetTempPath()) ('hytale-trash-slots-' + [Guid]:
 New-Item -ItemType Directory -Path $staging | Out-Null
 try {
     Copy-Item -Path (Join-Path $source 'resources\*') -Destination $staging -Recurse
-    $icons = Join-Path $staging 'Common\Icons\ItemsGenerated'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TrashSlot.png') -Destination (Join-Path $icons 'TrashSlots_Trash.png')
     $javaFiles = @(Get-ChildItem -LiteralPath (Join-Path $source 'java') -Recurse -Filter '*.java' -File)
     & javac --release 25 -encoding UTF-8 -classpath (Resolve-Path -LiteralPath $ServerJar) -d $staging @($javaFiles.FullName)
     if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
