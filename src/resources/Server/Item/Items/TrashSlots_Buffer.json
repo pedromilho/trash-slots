@@ -1,0 +1,10 @@
+{
+  "TranslationProperties": {
+    "Name": "server.items.TrashSlots_Trash.name",
+    "Description": "server.items.TrashSlots_Trash.description"
+  },
+  "Icon": "Icons/ItemsGenerated/TrashSlots_Trash.png",
+  "Quality": "TrashSlots_Control",
+  "MaxStack": 1,
+  "DropOnDeath": false
+}

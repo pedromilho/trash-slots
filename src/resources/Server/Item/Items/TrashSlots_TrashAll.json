@@ -1,0 +1,12 @@
+{
+  "TranslationProperties": {
+    "Name": "server.items.TrashSlots_TrashAll.name",
+    "Description": "server.items.TrashSlots_TrashAll.description",
+    "DescriptionArguments": {
+      "click": "Use SHIFT+ LEFT CLICK"
+    }
+  },
+  "Icon": "Icons/ItemsGenerated/TrashSlots_TrashAll.png",
+  "Quality": "TrashSlots_Control",
+  "MaxStack": 1
+}

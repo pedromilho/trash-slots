@@ -1,0 +1,10 @@
+items.TrashSlots_Filter.name = Filter
+items.TrashSlots_Filter.description = {click} to clear. Drag an item here to filter its type.
+items.TrashSlots_TrashAll.name = Trash All
+items.TrashSlots_TrashAll.description = {click} to discard matching items from your inventory and hotbar.
+items.TrashSlots_Restore.name = Restore
+items.TrashSlots_Restore.description = {click} to return a stack to the trash slot.
+items.TrashSlots_Trash.name = Trash
+items.TrashSlots_Trash.description = Drag stacks here to discard them when the inventory closes. Take out the newest stack to reveal the previous one.
+trashSlots.nothingToRestore = No stack to restore in this session.
+trashSlots.trashOccupied = Take the stack currently in the trash slot out first.

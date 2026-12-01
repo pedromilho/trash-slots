@@ -1,0 +1,10 @@
+items.TrashSlots_Filter.name = Filtro
+items.TrashSlots_Filter.description = {click} para limpar. Arraste um item para filtrar.
+items.TrashSlots_TrashAll.name = Trash All
+items.TrashSlots_TrashAll.description = {click} para descartar itens filtrados do inventário e da barra rápida.
+items.TrashSlots_Restore.name = Restaurar
+items.TrashSlots_Restore.description = {click} para devolver uma pilha à lixeira.
+items.TrashSlots_Trash.name = Lixeira
+items.TrashSlots_Trash.description = Arraste pilhas aqui. Todas serão descartadas ao fechar o inventário. Retire a última pilha para ver a anterior.
+trashSlots.nothingToRestore = Nenhuma pilha para restaurar nesta sessão.
+trashSlots.trashOccupied = Retire a pilha que está na lixeira primeiro.

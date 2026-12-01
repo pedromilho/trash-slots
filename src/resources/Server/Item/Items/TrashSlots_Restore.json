@@ -1,0 +1,12 @@
+{
+  "TranslationProperties": {
+    "Name": "server.items.TrashSlots_Restore.name",
+    "Description": "server.items.TrashSlots_Restore.description",
+    "DescriptionArguments": {
+      "click": "Use SHIFT+ LEFT CLICK"
+    }
+  },
+  "Icon": "Icons/ItemsGenerated/TrashSlots_Restore.png",
+  "Quality": "TrashSlots_Control",
+  "MaxStack": 1
+}
