@@ -6,8 +6,6 @@ import com.hypixel.hytale.server.core.Message;
 import com.hypixel.hytale.server.core.inventory.InventoryComponent;
 import com.hypixel.hytale.server.core.inventory.ItemStack;
 import com.hypixel.hytale.server.core.inventory.container.ItemContainer;
-import com.hypixel.hytale.server.core.inventory.container.filter.FilterActionType;
-import com.hypixel.hytale.server.core.inventory.container.filter.SlotFilter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,11 +13,15 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 final class TrashRow {
-    static final short FIRST_FILTER = InventoryComponent.DEFAULT_STORAGE_CAPACITY;
+    static final short FIRST_FILTER = 0;
     static final short SECOND_FILTER = FIRST_FILTER + 1;
     static final short TRASH_ALL = FIRST_FILTER + 2;
     static final short RESTORE = FIRST_FILTER + 3;
     static final short TRASH = FIRST_FILTER + 4;
+    static final int SLOT_COUNT = 5;
+    private static final short CONTENT_SLOT = 0;
+    private static final short LEGACY_FIRST_SLOT = InventoryComponent.DEFAULT_STORAGE_CAPACITY;
+    private static final short LEGACY_TRASH_SLOT = LEGACY_FIRST_SLOT + TRASH;
 
     private static final String FILTER_ITEM = "TrashSlots_Filter";
     private static final String TRASH_ALL_ITEM = "TrashSlots_TrashAll";
@@ -29,14 +31,11 @@ final class TrashRow {
     private static final KeyedCodec<ItemStack[]> BUFFER_CONTENTS = new KeyedCodec<>(
             "TrashSlotsPending", new ArrayCodec<>(ItemStack.CODEC, ItemStack[]::new));
     static final List<String> MARKER_IDS = List.of(FILTER_ITEM, TRASH_ALL_ITEM, RESTORE_ITEM, TRASH_ITEM, BUFFER_ITEM);
-    private static final SlotFilter DENY_ADD = (action, inventory, slot, stack) -> false;
-
     private final ItemStack[] filters = new ItemStack[2];
     private final ArrayDeque<ItemStack> lastDiscard = new ArrayDeque<>();
-    private Thread transferThread;
-    private final SlotFilter manualTrashTransfer = (action, inventory, slot, stack) ->
-            Thread.currentThread() == transferThread;
-    private ItemContainer active;
+    private TrashContents contents;
+    private volatile boolean customPage;
+    private volatile int storageCapacity;
     private volatile Map<Integer, ItemStack> display = Map.of();
 
     static boolean isMarker(ItemStack stack) {
@@ -59,43 +58,66 @@ final class TrashRow {
         return slot == FIRST_FILTER || slot == SECOND_FILTER;
     }
 
-    boolean isActive(ItemContainer inventory) {
-        return active == inventory;
+    boolean isActive(TrashContents current) {
+        return contents != null && contents == current;
     }
 
     Map<Integer, ItemStack> display() {
         return display;
     }
 
-    void activate(ItemContainer inventory) {
-        active = inventory;
-        // Older saves can still contain the queued stacks under the previous asset ID.
-        var savedTrash = inventory.getItemStack(TRASH);
-        if (!ItemStack.isEmpty(savedTrash) && savedTrash.getItemId().endsWith("_" + BUFFER_ITEM)) {
-            var pending = savedTrash.getFromMetadataOrNull(BUFFER_CONTENTS);
-            if (pending != null) inventory.setItemStackForSlot(TRASH, encodeBuffer(List.of(pending)), false);
-        }
-        for (short slot = FIRST_FILTER; slot < TRASH; slot++) {
-            inventory.setSlotFilter(FilterActionType.ADD, slot, DENY_ADD);
-        }
-        inventory.setSlotFilter(FilterActionType.ADD, TRASH, manualTrashTransfer);
-        inventory.setSlotFilter(FilterActionType.REMOVE, TRASH, manualTrashTransfer);
-        inventory.setSlotFilter(FilterActionType.DROP, TRASH, DENY_ADD);
+    void activate(TrashContents contents, int storageCapacity, boolean customPage) {
+        this.contents = contents;
+        this.storageCapacity = storageCapacity;
+        this.customPage = customPage;
         updateDisplay();
     }
 
     void deactivate() {
-        if (active != null) {
-            for (short slot = FIRST_FILTER; slot <= TRASH && slot < active.getCapacity(); slot++) {
-                active.setSlotFilter(FilterActionType.ADD, slot, null);
-            }
-            if (active.getCapacity() > TRASH) {
-                active.setSlotFilter(FilterActionType.REMOVE, TRASH, null);
-                active.setSlotFilter(FilterActionType.DROP, TRASH, null);
+        display = Map.of();
+        contents = null;
+    }
+
+    int storageCapacity() {
+        return storageCapacity;
+    }
+
+    void setStorageCapacity(int storageCapacity) {
+        this.storageCapacity = storageCapacity;
+    }
+
+    boolean isCustomPage() {
+        return customPage;
+    }
+
+    boolean setCustomPage(boolean customPage) {
+        if (this.customPage == customPage) return false;
+        this.customPage = customPage;
+        return true;
+    }
+
+    static void migrateLegacyStorage(InventoryComponent.Storage storage, TrashContents contents) {
+        var inventory = storage.getInventory();
+        if (inventory.getCapacity() <= LEGACY_TRASH_SLOT) return;
+
+        var savedTrash = inventory.getItemStack(LEGACY_TRASH_SLOT);
+        if (!ItemStack.isEmpty(savedTrash) && (isBuffer(savedTrash.getItemId())
+                || savedTrash.getItemId().endsWith("_" + BUFFER_ITEM))) {
+            var pending = savedTrash.getFromMetadataOrNull(BUFFER_CONTENTS);
+            var destination = contents.inventory();
+            if (pending != null && ItemStack.isEmpty(destination.getItemStack(CONTENT_SLOT))
+                    && destination.setItemStackForSlot(CONTENT_SLOT, encodeBuffer(List.of(pending)), false).succeeded()
+                    && !inventory.setItemStackForSlot(LEGACY_TRASH_SLOT, ItemStack.EMPTY, false).succeeded()) {
+                destination.setItemStackForSlot(CONTENT_SLOT, ItemStack.EMPTY, false);
             }
         }
-        active = null;
-        display = Map.of();
+
+        // Only remove the exact old expansion, and leave regular items in place.
+        if (inventory.getCapacity() != LEGACY_TRASH_SLOT + 1) return;
+        for (short slot = LEGACY_FIRST_SLOT; slot <= LEGACY_TRASH_SLOT; slot++) {
+            if (!ItemStack.isEmpty(inventory.getItemStack(slot))) return;
+        }
+        storage.ensureCapacity(LEGACY_FIRST_SLOT, new ArrayList<>());
     }
 
     void setFilter(int slot, ItemStack stack) {
@@ -103,10 +125,10 @@ final class TrashRow {
         updateDisplay();
     }
 
-    void quickAction(int slot, ItemContainer hotbar, Consumer<Message> message) {
+    void quickAction(int slot, ItemContainer storage, ItemContainer hotbar, Consumer<Message> message) {
         switch (slot) {
             case FIRST_FILTER, SECOND_FILTER -> setFilter(slot, null);
-            case TRASH_ALL -> trashAll(hotbar);
+            case TRASH_ALL -> trashAll(storage, hotbar);
             case RESTORE -> restore(message);
             default -> { }
         }
@@ -115,7 +137,7 @@ final class TrashRow {
     void deposit(ItemContainer source, short slot, int requested, Consumer<Message> message) {
         var stack = source.getItemStack(slot);
         if (ItemStack.isEmpty(stack) || requested <= 0 || isMarker(stack)) return;
-        var current = active.getItemStack(TRASH);
+        var current = contents.inventory().getItemStack(CONTENT_SLOT);
         // Previously restored items occupy the same slot and must remain available to claim.
         if (!ItemStack.isEmpty(current) && !isBuffer(current.getItemId())) {
             message.accept(Message.translation("server.trashSlots.trashOccupied"));
@@ -140,29 +162,29 @@ final class TrashRow {
     }
 
     void closeInventory() {
-        var pending = readBuffer(active.getItemStack(TRASH));
+        var pending = readBuffer(contents.inventory().getItemStack(CONTENT_SLOT));
         if (pending.isEmpty() || !writeBuffer(ItemStack.EMPTY)) return;
         lastDiscard.clear();
         lastDiscard.addAll(pending);
     }
 
-    private void trashAll(ItemContainer hotbar) {
+    private void trashAll(ItemContainer storage, ItemContainer hotbar) {
         var first = filters[0];
         var second = filters[1];
         if (ItemStack.isEmpty(first) && ItemStack.isEmpty(second)) return;
 
         var removed = new ArrayList<ItemStack>();
-        discardMatches(active, Math.min(FIRST_FILTER, active.getCapacity()), first, second, removed);
-        if (hotbar != null) discardMatches(hotbar, hotbar.getCapacity(), first, second, removed);
+        discardMatches(storage, first, second, removed);
+        if (hotbar != null) discardMatches(hotbar, first, second, removed);
         if (!removed.isEmpty()) {
             lastDiscard.clear();
             lastDiscard.addAll(removed);
         }
     }
 
-    private static void discardMatches(ItemContainer inventory, int endSlot, ItemStack first, ItemStack second,
+    private static void discardMatches(ItemContainer inventory, ItemStack first, ItemStack second,
                                        List<ItemStack> removed) {
-        for (short slot = 0; slot < endSlot; slot++) {
+        for (short slot = 0; slot < inventory.getCapacity(); slot++) {
             var stack = inventory.getItemStack(slot);
             if (ItemStack.isEmpty(stack) || isMarker(stack) || !matches(stack, first, second)) continue;
             var result = remove(inventory, slot, stack, stack.getQuantity());
@@ -171,7 +193,7 @@ final class TrashRow {
     }
 
     void restore(Consumer<Message> message) {
-        if (!ItemStack.isEmpty(active.getItemStack(TRASH))) {
+        if (!ItemStack.isEmpty(contents.inventory().getItemStack(CONTENT_SLOT))) {
             message.accept(Message.translation("server.trashSlots.trashOccupied"));
             return;
         }
@@ -180,18 +202,22 @@ final class TrashRow {
             message.accept(Message.translation("server.trashSlots.nothingToRestore"));
             return;
         }
-        if (active.setItemStackForSlot(TRASH, restored, false).succeeded()) {
+        if (writeBuffer(restored)) {
             lastDiscard.removeLast();
         }
     }
 
     void takeFromTrash(ItemContainer destination, short slot, int requested) {
-        var stack = active.getItemStack(TRASH);
+        var trash = contents.inventory();
+        var stack = trash.getItemStack(CONTENT_SLOT);
         if (ItemStack.isEmpty(stack) || requested <= 0) return;
         var target = destination.getItemStack(slot);
         if (!isBuffer(stack.getItemId())) {
             if (ItemStack.isEmpty(target) || target.isStackableWith(stack)) {
-                transfer(active, TRASH, destination, slot, Math.min(stack.getQuantity(), requested));
+                if (trash.moveItemStackFromSlotToSlot(CONTENT_SLOT, Math.min(stack.getQuantity(), requested),
+                        destination, slot, true).succeeded()) {
+                    updateDisplay();
+                }
             }
             return;
         }
@@ -219,23 +245,13 @@ final class TrashRow {
 
     private static ItemStack encodeBuffer(List<ItemStack> pending) {
         if (pending.isEmpty()) return ItemStack.EMPTY;
-        // Store the queue in the same inventory save as regular items.
         return new ItemStack(BUFFER_ITEM, 1).withMetadata(BUFFER_CONTENTS, pending.toArray(ItemStack[]::new));
     }
 
     private boolean writeBuffer(ItemStack buffer) {
-        if (!active.setItemStackForSlot(TRASH, buffer, false).succeeded()) return false;
+        if (!contents.inventory().setItemStackForSlot(CONTENT_SLOT, buffer, false).succeeded()) return false;
         updateDisplay();
         return true;
-    }
-
-    private boolean transfer(ItemContainer from, short source, ItemContainer to, short destination, int amount) {
-        transferThread = Thread.currentThread();
-        try {
-            return from.moveItemStackFromSlotToSlot(source, amount, to, destination, true).succeeded();
-        } finally {
-            transferThread = null;
-        }
     }
 
     private static boolean matches(ItemStack candidate, ItemStack first, ItemStack second) {
@@ -250,12 +266,15 @@ final class TrashRow {
     }
 
     private void updateDisplay() {
-        var pending = readBuffer(active.getItemStack(TRASH));
+        var current = contents.inventory().getItemStack(CONTENT_SLOT);
+        var pending = readBuffer(current);
+        var preview = !pending.isEmpty() ? pending.getLast() : current;
+        if (ItemStack.isEmpty(preview) || isBuffer(preview.getItemId())) preview = trashIcon();
         display = Map.of(
                 (int) FIRST_FILTER, filters[0] == null ? new ItemStack(FILTER_ITEM, 1) : filters[0],
                 (int) SECOND_FILTER, filters[1] == null ? new ItemStack(FILTER_ITEM, 1) : filters[1],
                 (int) TRASH_ALL, new ItemStack(TRASH_ALL_ITEM, 1),
                 (int) RESTORE, new ItemStack(RESTORE_ITEM, 1),
-                (int) TRASH, pending.isEmpty() ? trashIcon() : pending.getLast());
+                (int) TRASH, preview);
     }
 }
