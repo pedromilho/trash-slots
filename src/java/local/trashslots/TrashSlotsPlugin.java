@@ -1,14 +1,17 @@
 package local.trashslots;
 
 import com.hypixel.hytale.codec.ExtraInfo;
+import com.hypixel.hytale.component.ArchetypeChunk;
+import com.hypixel.hytale.component.CommandBuffer;
 import com.hypixel.hytale.component.ComponentType;
 import com.hypixel.hytale.component.Ref;
 import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.component.query.Query;
+import com.hypixel.hytale.component.system.tick.EntityTickingSystem;
 import com.hypixel.hytale.protocol.InventorySection;
 import com.hypixel.hytale.protocol.ItemWithAllMetadata;
 import com.hypixel.hytale.protocol.Packet;
 import com.hypixel.hytale.protocol.SmartMoveType;
-import com.hypixel.hytale.protocol.ToServerPacket;
 import com.hypixel.hytale.protocol.packets.interface_.CustomPage;
 import com.hypixel.hytale.protocol.packets.interface_.CustomPageEvent;
 import com.hypixel.hytale.protocol.packets.interface_.CustomPageEventType;
@@ -29,42 +32,32 @@ import com.hypixel.hytale.server.core.Message;
 import com.hypixel.hytale.server.core.asset.type.item.config.Item;
 import com.hypixel.hytale.server.core.asset.type.item.config.metadata.ItemDisplayMetadata;
 import com.hypixel.hytale.server.core.entity.entities.Player;
-import com.hypixel.hytale.server.core.event.events.player.PlayerDisconnectEvent;
 import com.hypixel.hytale.server.core.event.events.player.PlayerReadyEvent;
 import com.hypixel.hytale.server.core.inventory.InventoryComponent;
 import com.hypixel.hytale.server.core.inventory.ItemStack;
 import com.hypixel.hytale.server.core.inventory.container.ItemContainer;
 import com.hypixel.hytale.server.core.io.adapter.PacketAdapters;
 import com.hypixel.hytale.server.core.io.adapter.PacketFilter;
+import com.hypixel.hytale.server.core.io.adapter.PlayerPacketFilter;
 import com.hypixel.hytale.server.core.io.adapter.PlayerPacketWatcher;
-import com.hypixel.hytale.server.core.io.handlers.GenericPacketHandler;
-import com.hypixel.hytale.server.core.io.handlers.game.GamePacketHandler;
 import com.hypixel.hytale.server.core.modules.entity.component.PreventInventoryAccess;
 import com.hypixel.hytale.server.core.plugin.JavaPlugin;
 import com.hypixel.hytale.server.core.plugin.JavaPluginInit;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
-import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
 import org.bson.BsonDocument;
 
 public final class TrashSlotsPlugin extends JavaPlugin {
     private static final int STORAGE = InventoryComponent.STORAGE_SECTION_ID;
     private static final int PLAYER_INVENTORY_WINDOW = 0;
     private static final String CLICK_INSTRUCTION = "Use SHIFT+ LEFT CLICK";
-    private static final int[] HANDLED = {MoveItemStack.PACKET_ID, SmartMoveItemStack.PACKET_ID,
-            DropItemStack.PACKET_ID, CloseWindow.PACKET_ID, SetCreativeItem.PACKET_ID,
-            SmartGiveCreativeItem.PACKET_ID, DropCreativeItem.PACKET_ID, CustomPageEvent.PACKET_ID,
-            DismissServersidePage.PACKET_ID};
-
     private final Map<UUID, TrashRow> rows = new ConcurrentHashMap<>();
-    private final Map<PlayerRef, Map<Integer, HandlerHook>> connections = new ConcurrentHashMap<>();
+    private PacketFilter inbound;
     private PacketFilter outbound;
-    private Field packetHandlers;
     private ComponentType<EntityStore, TrashContents> contentsType;
 
     public TrashSlotsPlugin(JavaPluginInit init) {
@@ -73,17 +66,11 @@ public final class TrashSlotsPlugin extends JavaPlugin {
 
     @Override
     protected void setup() {
-        try {
-            // On 0.7.7 the native transport can dispatch directly to this table.
-            packetHandlers = GenericPacketHandler.class.getDeclaredField("handlers");
-            packetHandlers.setAccessible(true);
-        } catch (ReflectiveOperationException | RuntimeException error) {
-            throw new IllegalStateException("TrashSlots requires Hytale 0.7.7 inventory handlers", error);
-        }
         contentsType = getEntityStoreRegistry().registerComponent(TrashContents.class, "TrashSlotsContents", TrashContents.CODEC);
+        getEntityStoreRegistry().registerSystem(new PageDismissalSystem());
+        inbound = PacketAdapters.registerInbound((PlayerPacketFilter) this::handleInbound);
         outbound = PacketAdapters.registerOutbound((PlayerPacketWatcher) this::handleOutbound);
         getEventRegistry().registerGlobal(PlayerReadyEvent.class, event -> onReady(event.getPlayerRef()));
-        getEventRegistry().registerGlobal(PlayerDisconnectEvent.class, event -> detach(event.getPlayerRef()));
     }
 
     @Override
@@ -98,8 +85,8 @@ public final class TrashSlotsPlugin extends JavaPlugin {
 
     @Override
     protected void shutdown() {
+        if (inbound != null) PacketAdapters.deregisterInbound(inbound);
         if (outbound != null) PacketAdapters.deregisterOutbound(outbound);
-        connections.keySet().forEach(this::detach);
         rows.values().forEach(TrashRow::deactivate);
         rows.clear();
     }
@@ -114,67 +101,36 @@ public final class TrashSlotsPlugin extends JavaPlugin {
 
             var row = rows.computeIfAbsent(player.getUuid(), ignored -> new TrashRow());
             row.deactivate();
-            if (!adapt(player)) return;
 
             var contents = store.getComponent(ref, contentsType);
             if (contents == null) {
                 contents = store.ensureAndGetComponent(ref, contentsType);
                 TrashRow.migrateLegacyStorage(storage, contents);
             }
-            row.activate(contents, storage.getInventory().getCapacity(), hasCustomPage(ref, store));
+            var entity = store.getComponent(ref, Player.getComponentType());
+            row.activate(contents, storage.getInventory().getCapacity(), hasCustomPage(entity));
             storage.markDirty();
         });
     }
 
-    private boolean adapt(PlayerRef player) {
-        if (connections.containsKey(player)) return true;
-        if (!(player.getPacketHandler() instanceof GamePacketHandler handler)) return false;
-        try {
-            var nativeHandlers = handlers(handler);
-            var hooks = new HashMap<Integer, HandlerHook>();
-            for (int id : HANDLED) {
-                var original = nativeHandlers[id];
-                if (original == null) return false;
-                Consumer<ToServerPacket> replacement = packet -> {
-                    if (handle(player, packet)) return;
-                    original.accept(packet);
-                    if (packet instanceof CustomPageEvent event && event.type == CustomPageEventType.Dismiss
-                            || packet instanceof DismissServersidePage) {
-                        refreshAfterPageDismiss(player);
-                    }
-                };
-                hooks.put(id, new HandlerHook(original, replacement));
-            }
-            hooks.forEach((id, hook) -> handler.registerHandler(id, hook.replacement()));
-            connections.put(player, hooks);
-            return true;
-        } catch (IllegalAccessException error) {
-            getLogger().atWarning().withCause(error).log("Could not attach TrashSlots inventory controls");
-            return false;
-        }
+    private boolean handleInbound(PlayerRef player, Packet packet) {
+        if (player == null) return false;
+        return switch (packet.getId()) {
+            case MoveItemStack.PACKET_ID, SmartMoveItemStack.PACKET_ID, DropItemStack.PACKET_ID,
+                    CloseWindow.PACKET_ID, SetCreativeItem.PACKET_ID, SmartGiveCreativeItem.PACKET_ID,
+                    DropCreativeItem.PACKET_ID, CustomPageEvent.PACKET_ID, DismissServersidePage.PACKET_ID -> handle(player, packet);
+            default -> false;
+        };
     }
 
-    private void detach(PlayerRef player) {
-        var hooks = connections.remove(player);
-        if (hooks == null || !(player.getPacketHandler() instanceof GamePacketHandler handler)) return;
-        try {
-            var nativeHandlers = handlers(handler);
-            hooks.forEach((id, hook) -> {
-                if (nativeHandlers[id] == hook.replacement()) handler.registerHandler(id, hook.original());
-            });
-        } catch (IllegalAccessException error) {
-            getLogger().atWarning().withCause(error).log("Could not detach TrashSlots inventory controls");
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private Consumer<ToServerPacket>[] handlers(GamePacketHandler handler) throws IllegalAccessException {
-        return (Consumer<ToServerPacket>[]) packetHandlers.get(handler);
-    }
-
-    private boolean handle(PlayerRef player, ToServerPacket packet) {
+    private boolean handle(PlayerRef player, Packet packet) {
         var row = rows.get(player.getUuid());
         if (row == null || row.display().isEmpty()) return false;
+        if (packet instanceof CustomPageEvent event && event.type == CustomPageEventType.Dismiss
+                || packet instanceof DismissServersidePage) {
+            row.requestDismissalCheck();
+            return false;
+        }
         if (packet instanceof CloseWindow close) {
             if (close.id == PLAYER_INVENTORY_WINDOW) {
                 runOnWorld(player, row, (storage, store) -> {
@@ -289,29 +245,20 @@ public final class TrashSlotsPlugin extends JavaPlugin {
         if (ref == null || !ref.isValid()) return;
         var store = ref.getStore();
         store.getExternalData().getWorld().execute(() -> {
-            if (!ref.isValid() || player.getReference() != ref || !connections.containsKey(player)) return;
+            if (!ref.isValid() || player.getReference() != ref || rows.get(player.getUuid()) != row) return;
             var storage = store.getComponent(ref, InventoryComponent.Storage.getComponentType());
             if (storage != null && row.isActive(store.getComponent(ref, contentsType))) action.run(storage, store);
         });
     }
 
-    private static boolean hasCustomPage(Ref<EntityStore> ref, Store<EntityStore> store) {
-        var player = store.getComponent(ref, Player.getComponentType());
+    private static boolean hasCustomPage(Player player) {
         if (player == null) return false;
         var pages = player.getPageManager();
         return pages.getCustomPage() != null || pages.getActiveServersidePage() != null;
     }
 
-    private void refreshAfterPageDismiss(PlayerRef player) {
-        var row = rows.get(player.getUuid());
-        if (row == null || !row.isCustomPage()) return;
-        // The native handler queues its dismissal before this task on the world thread.
-        runOnWorld(player, row, (storage, store) -> {
-            if (row.setCustomPage(hasCustomPage(player.getReference(), store))) storage.markDirty();
-        });
-    }
-
     private void handleOutbound(PlayerRef player, Packet packet) {
+        if (player == null) return;
         if (packet instanceof UpdatePlayerInventory update && update.storage != null) {
             var row = rows.get(player.getUuid());
             if (row != null) update.storage = projectStorage(update.storage, row);
@@ -396,5 +343,25 @@ public final class TrashSlotsPlugin extends JavaPlugin {
         void run(InventoryComponent.Storage storage, Store<EntityStore> store);
     }
 
-    private record HandlerHook(Consumer<ToServerPacket> original, Consumer<ToServerPacket> replacement) { }
+    private final class PageDismissalSystem extends EntityTickingSystem<EntityStore> {
+        private final Query<EntityStore> query = Query.and(Player.getComponentType(), PlayerRef.getComponentType(),
+                InventoryComponent.Storage.getComponentType(), contentsType);
+
+        @Override
+        public Query<EntityStore> getQuery() {
+            return query;
+        }
+
+        @Override
+        public void tick(float dt, int index, ArchetypeChunk<EntityStore> chunk, Store<EntityStore> store,
+                         CommandBuffer<EntityStore> buffer) {
+            var player = chunk.getComponent(index, PlayerRef.getComponentType());
+            var row = rows.get(player.getUuid());
+            if (row == null || !row.isDismissalPending() || !row.isActive(chunk.getComponent(index, contentsType))) return;
+            // Let the native handler close the page before sending the expanded inventory again.
+            if (!hasCustomPage(chunk.getComponent(index, Player.getComponentType())) && row.setCustomPage(false)) {
+                chunk.getComponent(index, InventoryComponent.Storage.getComponentType()).markDirty();
+            }
+        }
+    }
 }

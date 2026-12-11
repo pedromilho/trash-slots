@@ -1,6 +1,6 @@
 # Trash Slots
 
-Trash Slots adds five dedicated slots to Hytale's standard player inventory. It supports Hytale 0.7.7.
+Trash Slots adds five dedicated slots to Hytale's standard player inventory. It supports Hytale 0.8.0.
 
 | Slot | Control | How it works |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Place the versioned JAR (`TrashSlots-<version>.jar`) in your Hytale `UserData/Mo
 
 ## Build from source
 
-You need PowerShell, JDK 25 with `javac` and `jar` on your `PATH`, and `HytaleServer.jar` from a Hytale 0.7.7 installation.
+You need PowerShell, JDK 25 with `javac` and `jar` on your `PATH`, and `HytaleServer.jar` from a Hytale 0.8.0 installation.
 
 From the repository root, run the build with the path to your server JAR.
 

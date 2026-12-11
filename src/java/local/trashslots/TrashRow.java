@@ -35,6 +35,7 @@ final class TrashRow {
     private final ArrayDeque<ItemStack> lastDiscard = new ArrayDeque<>();
     private TrashContents contents;
     private volatile boolean customPage;
+    private volatile boolean dismissalPending;
     private volatile int storageCapacity;
     private volatile Map<Integer, ItemStack> display = Map.of();
 
@@ -69,7 +70,7 @@ final class TrashRow {
     void activate(TrashContents contents, int storageCapacity, boolean customPage) {
         this.contents = contents;
         this.storageCapacity = storageCapacity;
-        this.customPage = customPage;
+        setCustomPage(customPage);
         updateDisplay();
     }
 
@@ -91,9 +92,18 @@ final class TrashRow {
     }
 
     boolean setCustomPage(boolean customPage) {
+        dismissalPending = false;
         if (this.customPage == customPage) return false;
         this.customPage = customPage;
         return true;
+    }
+
+    void requestDismissalCheck() {
+        if (customPage) dismissalPending = true;
+    }
+
+    boolean isDismissalPending() {
+        return dismissalPending;
     }
 
     static void migrateLegacyStorage(InventoryComponent.Storage storage, TrashContents contents) {

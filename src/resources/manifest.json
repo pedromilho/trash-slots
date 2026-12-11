@@ -1,9 +1,9 @@
 {
   "Group": "TrashSlots",
   "Name": "TrashSlots",
-  "Version": "0.1.1",
+  "Version": "0.1.2",
   "Description": "A filtered trash row for the vanilla inventory.",
-  "ServerVersion": "=0.7.7",
+  "ServerVersion": "=0.8.0",
   "Main": "local.trashslots.TrashSlotsPlugin",
   "IncludesAssetPack": true,
   "DisabledByDefault": true
