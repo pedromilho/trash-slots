@@ -1,6 +1,6 @@
 # Trash Slots
 
-Trash Slots adds five dedicated slots to Hytale's standard player inventory. It supports Hytale 0.8.0.
+Trash Slots adds five dedicated slots to Hytale's standard player inventory. It supports Hytale 0.8.2.
 
 | Slot | Control | How it works |
 | --- | --- | --- |
